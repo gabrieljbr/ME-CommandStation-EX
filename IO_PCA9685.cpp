@@ -97,20 +97,61 @@ void PCA9685::_begin() {
           // In reality, other devices including the Arduino will limit 
           // the clock speed to a lower rate.
 
+  _recoveryAttempts = 0;
+  requestBlock.status = I2C_STATUS_OK;
+
   // Initialise I/O module here.
-  if (I2CManager.exists(_I2CAddress)) {
-    writeRegister(PCA9685_MODE1, MODE1_SLEEP | MODE1_AI);    
-    writeRegister(PCA9685_PRESCALE, prescaler);
-    writeRegister(PCA9685_MODE1, MODE1_AI);
-    writeRegister(PCA9685_MODE1, MODE1_RESTART | MODE1_AI);
-    // In theory, we should wait 500us before sending any other commands to each device, to allow
-    // the PWM oscillator to get running.  However, we don't do any specific wait, as there's 
-    // plenty of other stuff to do before we will send a command.
+  if (initDevice()) {
+    _deviceState = DEVSTATE_NORMAL;
   #if defined(DIAG_IO)
     _display();
   #endif
-  } else
+  } else {
     _deviceState = DEVSTATE_FAILED;
+  }
+}
+
+bool PCA9685::initDevice() {
+  if (!I2CManager.exists(_I2CAddress)) return false;
+  if (writeRegister(PCA9685_MODE1, MODE1_SLEEP | MODE1_AI) != I2C_STATUS_OK) return false;
+  if (writeRegister(PCA9685_PRESCALE, prescaler) != I2C_STATUS_OK) return false;
+  if (writeRegister(PCA9685_MODE1, MODE1_AI) != I2C_STATUS_OK) return false;
+  if (writeRegister(PCA9685_MODE1, MODE1_RESTART | MODE1_AI) != I2C_STATUS_OK) return false;
+  // In theory, we should wait 500us before sending any other commands to each device, to allow
+  // the PWM oscillator to get running.  However, we don't do any specific wait, as there's 
+  // plenty of other stuff to do before we will send a command.
+  return true;
+}
+
+bool PCA9685::recoverDevice() {
+  _recoveryAttempts++;
+  if (initDevice()) {
+    requestBlock.status = I2C_STATUS_OK;
+    _deviceState = DEVSTATE_NORMAL;
+    DIAG(F("PCA9685 I2C:%s recovered (attempt %u)"), _I2CAddress.toString(), _recoveryAttempts);
+    _recoveryAttempts = 0;
+
+    // Re-apply held outputs (e.g. signal LEDs) and resume any interrupted animations
+    for (int pin=0; pin<_nPins; pin++) {
+      struct ServoData *s = _servoData[pin];
+      if (s == NULL) continue;
+      if (s->numSteps > 0) {
+        s->fromPosition = s->currentPosition;
+        s->stepNumber = 0;
+      } else if (s->currentProfile & NoPowerOff) {
+        s->fromPosition = s->toPosition;
+        s->stepNumber = 0;
+        s->numSteps = 1;
+      }
+    }
+    return true;
+  }
+
+  if (_recoveryAttempts >= _maxRecoveryAttempts) {
+    _deviceState = DEVSTATE_FAILED;
+    DIAG(F("PCA9685 I2C:%s recovery failed after %u attempts - OFFLINE"), _I2CAddress.toString(), _recoveryAttempts);
+  }
+  return false;
 }
 
 // Device-specific write function, invoked from IODevice::write().  
@@ -189,8 +230,21 @@ int PCA9685::_read(VPIN vpin) {
 }
 
 void PCA9685::_loop(unsigned long currentMicros) {
+  if (_deviceState == DEVSTATE_PROBING) {
+    if (recoverDevice()) {
+      delayUntil(currentMicros + refreshInterval * 1000UL);
+    } else if (_deviceState == DEVSTATE_PROBING) {
+      delayUntil(currentMicros + _recoveryIntervalMs * 1000UL);
+    }
+    return;
+  }
+
   for (int pin=0; pin<_nPins; pin++) {
     updatePosition(pin);
+    if (_deviceState != DEVSTATE_NORMAL) {
+      delayUntil(currentMicros + _recoveryIntervalMs * 1000UL);
+      return;
+    }
   }
   delayUntil(currentMicros + refreshInterval * 1000UL);
 }
@@ -240,14 +294,17 @@ void PCA9685::updatePosition(uint8_t pin) {
 // writeDevice takes a pin in range 0 to _nPins-1 within the device, and a value
 // between 0 and 4095 for the PWM mark-to-period ratio, with 4095 being 100%.
 void PCA9685::writeDevice(uint8_t pin, int value) {
+  if (_deviceState != DEVSTATE_NORMAL) return;
   #ifdef DIAG_IO
   DIAG(F("PCA9685 I2C:%s WriteDevice Pin:%d Value:%d"), _I2CAddress.toString(), pin, value);
   #endif
   // Wait for previous request to complete
   uint8_t status = requestBlock.wait();
   if (status != I2C_STATUS_OK) {
-    _deviceState = DEVSTATE_FAILED;
-    DIAG(F("PCA9685 I2C:%s failed %S"), _I2CAddress.toString(), I2CManager.getErrorMessage(status));
+    _deviceState = DEVSTATE_PROBING;
+    _recoveryAttempts = 0;
+    requestBlock.status = I2C_STATUS_OK;
+    DIAG(F("PCA9685 I2C:%s failed %S - scheduling recovery"), _I2CAddress.toString(), I2CManager.getErrorMessage(status));
   } else {
     // Set up new request.
     outputBuffer[0] = PCA9685_FIRST_SERVO + 4 * pin;
@@ -261,13 +318,16 @@ void PCA9685::writeDevice(uint8_t pin, int value) {
 
 // Display details of this device.
 void PCA9685::_display() {
+  const FSH *state = F("");
+  if (_deviceState == DEVSTATE_FAILED) state = F("OFFLINE");
+  else if (_deviceState == DEVSTATE_PROBING) state = F("RECOVERING");
   DIAG(F("PCA9685 I2C:%s Configured on Vpins:%u-%u %S"), _I2CAddress.toString(), (int)_firstVpin, 
-    (int)_firstVpin+_nPins-1, (_deviceState==DEVSTATE_FAILED) ? F("OFFLINE") : F(""));
+    (int)_firstVpin+_nPins-1, state);
 }
 
 // Private member function for this device
-void PCA9685::writeRegister(byte reg, byte value) {
-  I2CManager.write(_I2CAddress, 2, reg, value);
+uint8_t PCA9685::writeRegister(byte reg, byte value) {
+  return I2CManager.write(_I2CAddress, 2, reg, value);
 }
 
 // Profile for a bouncing signal or turnout

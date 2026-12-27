@@ -320,7 +320,9 @@ private:
   void updatePosition(uint8_t pin);
   void writeDevice(uint8_t pin, int value);
   void _display() override;
-  void writeRegister(uint8_t reg, uint8_t value);
+  uint8_t writeRegister(uint8_t reg, uint8_t value);
+  bool initDevice();
+  bool recoverDevice();
   
 
   struct ServoData {
@@ -339,6 +341,8 @@ private:
   struct ServoData *_servoData [16];
 
   static const uint8_t _catchupSteps = 5; // number of steps to wait before switching servo off
+  static const uint8_t _maxRecoveryAttempts = 5;
+  static const unsigned long _recoveryIntervalMs = 1000UL; // 1s between recovery attempts
   static const uint8_t FLASH _bounceProfile[30];
 
   const unsigned int refreshInterval = 50; // refresh every 50ms
@@ -347,6 +351,7 @@ private:
   I2CRB requestBlock;
   uint8_t outputBuffer[5];
   uint8_t prescaler; // clock prescaler for setting PWM frequency
+  uint8_t _recoveryAttempts = 0;
 };
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////

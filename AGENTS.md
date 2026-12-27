@@ -30,7 +30,7 @@ To prevent DCC track EMI and servo/LED current spikes from corrupting I2C:
 - `<D HAL SHOW>` — Scans the I2C bus and lists all configured HAL devices and whether any are `OFFLINE`.
 - `<D HAL RESET>` — Re-initializes all HAL devices (recovers software `OFFLINE` state; note that a full power cycle is required if a PCA9685 chip's internal I2C state machine is wedged).
 - `<D SERVO <vpin> <pos>>` — Moves a servo VPIN directly for live endpoint testing without reflashing.
-- **Important `IO_PCA9685.cpp` behavior:** A single failed I2C write permanently latches a PCA9685 into `DEVSTATE_FAILED` (`OFFLINE`). Subsequent turnout commands still echo `[H <id> <dir>]` to JMRI with no further error messages until `<D HAL RESET>` or reboot.
+- **Auto-recovery in `IO_PCA9685.cpp`:** On a runtime I2C failure (timeout/NAK), a PCA9685 now transitions to `DEVSTATE_PROBING` (`RECOVERING`) and retries re-initialization every 1 s (up to 5 attempts), re-applying held outputs (signal LEDs) and resuming interrupted servo animations once back online. If all 5 attempts fail (or the board was absent at boot), it falls back to `DEVSTATE_FAILED` (`OFFLINE`) until `<D HAL RESET>` or reboot.
 
 ## Troubleshooting Log — I2C Timeouts After Ethernet Rewiring (2026-12-25)
 
