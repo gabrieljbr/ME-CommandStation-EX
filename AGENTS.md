@@ -11,7 +11,7 @@ This file documents the custom model railroad layout configuration, I2C/PCA9685 
   - `0x41` → VPIN `116–131` (created by default in `IODevice.cpp`) — Crossover West / `CP_103`, `CP_104`, `CP_105`
   - `0x43` → VPIN `132–147` (configured in `myHal.cpp`) — Crossover East & Yard / `CP_106` (ID `106`), `YARD_EXIT` (ID `107`)
   - `0x42` → VPIN `148–163` (configured in `myHal.cpp`) — Right Main / `CP_102` (ID `102`)
-- **I2C Clock:** Forced to `50000` Hz in `myHal.cpp` (`I2CManager.forceClock(50000);`). Can be lowered further (e.g. `25000` or `10000` Hz) if extra capacitance margin is needed.
+- **I2C Clock:** Forced to `10000` Hz in `myHal.cpp` (`I2CManager.forceClock(10000);`) — lowered from `50000` Hz to maximize rise-time margin over the 4 m Ethernet run.
 
 ## Dual-Bus Wiring Architecture
 
@@ -52,10 +52,44 @@ After upgrading from unshielded flat cable to Ethernet I2C cabling and separatin
 
 ### Changes Applied
 - Added `DELAY(500)` between paired crossover turnouts (`CP_103`/`CP_104` and `CP_105`/`CP_106`) in [myAutomation.h](myAutomation.h) to stagger servo startup inrush current.
+- Lowered `I2CManager.forceClock(...)` from `50000` Hz to `10000` Hz (and ensured `0x42`/`0x43` are uncommented) in [myHal.cpp](myHal.cpp).
 
-### Next Steps to Complete Isolation
-1. Reconnect the **long `0x43 -> 0x42` Ethernet cable** with all peripherals still unplugged from `0x42`, and repeat the locomotive + turnout test:
-   - **If timeouts return:** Inspect/re-terminate the `0x43 -> 0x42` cable (verify continuity and separate twisted pairs for `SDA`/`SCL`), and/or lower `I2CManager.forceClock(...)` in `myHal.cpp` to `10000` Hz (or add an I2C bus extender/mux such as LTC4311, P82B715, or TCA9548A).
-   - **If it stays stable:** Reconnect `0x42`'s peripherals one at a time (servo `102` first, then each signal) to find the culprit.
-2. Optional hardware hardening: Add a 470–1000 µF electrolytic capacitor across `V+` and `GND` at the PCA9685 screw terminals to absorb servo current spikes.
-3. Ensure `PCA9685::create(148, 16, 0x42);` and `PCA9685::create(132, 16, 0x43);` are uncommented in `myHal.cpp` before building/uploading.
+### Follow-Up Tests (2026-12-26 – 2026-12-27)
+6. **Remade `0x43 -> 0x42` Ethernet cable (at 50 kHz):**
+   - Cable connected to `0x43` + locomotive running (DCC track power ON) → **zero errors**.
+   - Board `0x42` added + locomotive running (DCC track power ON) → **zero errors**.
+   - Turnout `102` added (track power OFF) → normal throws passed, but rapid-firing `107` 3 times in ~3 s caused `PCA9685 I2C:0x43 failed I2C bus timeout`.
+7. **Lowered I2C clock to `10000` Hz (`myHal.cpp`):**
+   - Held up with `102` connected during initial tests.
+   - After reconnecting **all `0x42` signal peripherals** and turning **DCC track power ON** (with locomotive running), `PCA9685 I2C:0x43 failed I2C bus timeout` (and `0x40` in an earlier run) occurred again even at 10 kHz.
+8. **Updated Conclusion:** Remaking the `0x43 -> 0x42` cable and dropping to 10 kHz improved stability margin, but **passive single-ended I2C over 4 m with all 4 boards, all signal leads, and DCC track power ON** is past its physical noise/capacitance limit.
+
+## Hardware Upgrade Options Evaluated (2026-12-27)
+
+All three active options support future **block occupancy detectors** and a future **JMRI Panel** (JMRI already mirrors DCC-EX turnouts, signals, and I2C sensors natively over USB):
+
+1. **TCA9548A / PCA9548A I2C Multiplexer (Cheapest local test — 1 board total):**
+   - `PCA9548A` (2.3–5.5 V) and `TCA9548A` (1.65–5.5 V) are pin- and software-identical at 5 V on the Mega.
+   - Mounted at the center Mega with 8 isolated sub-buses (`SD0/SC0`–`SD7/SC7`): e.g. `SubBus_0` → `0x41 -> 0x40` (~2 m) and `SubBus_1` → `0x43 -> 0x42` (~2 m), or 1 dedicated channel per board, leaving 4–6 channels free for future `MCP23017`/`PCF8574` occupancy detectors.
+   - **Natively supported by DCC-EX** (`{I2CMux_0, SubBus_x, addr}` in `myHal.cpp`); keeps 100% of existing EX-RAIL code.
+   - Widely available locally in Brazil (Mercado Livre ~R$ 18–25).
+   - *Caveat:* Each sub-bus is still passive single-ended I2C (cuts capacitance in half, but less EMI-immune than differential).
+
+2. **PCA9615 Differential I2C (Best EMI immunity while keeping EX-RAIL):**
+   - Pure hardware I2C-to-differential-I2C transceiver — **no extra Arduinos** (1 at Mega + 1 per PCA9685 with a short 5–10 cm local I2C jumper).
+   - Uses Cat 5/6 twisted pairs with differential noise cancellation (up to ~30 m): `DSDA+`/`DSDA-` on one twisted pair, `DSCL+`/`DSCL-` on a second pair.
+   - Works without an RJ45 crimping tool via either pre-made 1–1.5 m Ethernet patch cables or soldering headers/screw terminals to the 0.1" differential breakout pads. Check 3.3 V vs 5 V power jumpers on QwiicBus-style boards.
+   - Zero DCC-EX code changes; future `MCP23017`/`PCF8574` occupancy boards plug into each node's local I2C jumper.
+   - *Availability:* Rarely in local Brazilian stock (Amazon BR / Mercado Livre); requires importing via AliExpress / Shopee Internacional.
+
+3. **RS-485 C/MRI with JMRI (Classic distributed bus, local parts):**
+   - Requires a **USB-to-RS485 adapter** on the JMRI Raspberry Pi plus a **MAX485 + Arduino Nano** at each remote node (`MAX485` speaks Serial/UART, not I2C, so it cannot connect directly to a PCA9685).
+   - Differential RS-485 is virtually immune to DCC EMI over long runs and excels at occupancy detection; all parts (`MAX485`, Nanos) are readily available in Brazil.
+   - *Trade-off:* C/MRI talks to JMRI rather than DCC-EX, so turnout/signal/interlocking logic in `myAutomation.h` / `signalDefinitions.h` would need to be migrated into JMRI (Signal Masts / LogixNG).
+
+4. **P82B715:** Single-ended bus buffer; largely obsolete/discontinued — skipped.
+
+### Next Steps
+1. **Optional 2-minute check:** Test at 10 kHz with DCC track power ON and **only `0x42`'s signal wires unplugged** (keeping `0x42` + servo `102`) to verify whether a specific `0x42` signal lead is coupling DCC EMI.
+2. **Recommended hardware step:** Install a single **TCA9548A / PCA9548A** at the Mega to split the 4 m bus into isolated ~2 m sub-buses (and update `myHal.cpp` with DCC-EX mux addresses). If DCC EMI still affects a 2 m sub-bus, upgrade to **PCA9615** (to keep EX-RAIL) or **RS-485 C/MRI** (if moving logic to JMRI).
+3. **Optional power hardening:** Add 470–1000 µF electrolytic capacitors across `V+` and `GND` at each PCA9685 screw terminal to absorb servo current spikes.
