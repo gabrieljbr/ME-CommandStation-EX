@@ -33,8 +33,8 @@
 //==========================================================================
 
 void halSetup() {
-  // Force slower I2C clock (50 kHz) for reliability over long layout cables.
-  I2CManager.forceClock(50000);
+  // Force slower I2C clock (10 kHz) for reliability over long layout cables.
+  I2CManager.forceClock(10000);
 
   //=======================================================================
   // The following directives define auxiliary display devices.
